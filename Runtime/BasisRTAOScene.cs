@@ -136,7 +136,8 @@ namespace Basis.Rendering.RTAO
             return new BasisRTAOSceneSettings
             {
                 layerMask = AvatarLayerMask,
-                requireShadowCasting = true,
+                // Worlds with baked light turn shadow casting off on what they draw, and it is still there to stand in a corner.
+                requireShadowCasting = false,
                 rescanInterval = 2f,
                 skinnedMode = BasisRTAOSkinnedMode.Proxy
             };
@@ -181,7 +182,10 @@ namespace Basis.Rendering.RTAO
             // is alive.
             public Mesh sourceMesh, instanceMesh;
             public Matrix4x4 matrix;
+            // One per submesh, -1 where nothing was added because the material blends.
             public int[] handles;
+            public int[] cutoutIds;
+            public int materialSignature;
             public bool isStatic, seen;
             // Remembered rather than re-derived: ResetStructure re-registers every entry against a cleared
             // structure, and the renderer it came from may already be gone by then.
@@ -225,6 +229,10 @@ namespace Basis.Rendering.RTAO
 
         private readonly List<EntityId> pendingRemoval = new List<EntityId>();
         private IRayTracingAccelStruct accelStruct;
+        private readonly BasisTraceCutouts cutouts = new BasisTraceCutouts();
+        private readonly List<int> freeCutoutIds = new List<int>();
+        private readonly List<Material> materialScratch = new List<Material>();
+        private int cutoutIdEnd;
         private float nextScanTime;
         /// <summary>
         /// How many candidates the geometry pass walks per frame. See the twin in
@@ -248,6 +256,7 @@ namespace Basis.Rendering.RTAO
         private int resetCount;
 
         public IRayTracingAccelStruct AccelerationStructure => accelStruct;
+        public BasisTraceCutouts Cutouts => cutouts;
         public int InstanceCount => entries.Count;
         public bool NeedsBuild => structureDirty || !everBuilt;
         public bool HasGeometry => entries.Count > 0;
@@ -484,7 +493,8 @@ namespace Basis.Rendering.RTAO
                 EntityId id = renderer.GetEntityId();
                 if (entries.TryGetValue(id, out Entry existing))
                 {
-                    if (existing.sourceMesh == mesh)
+                    renderer.GetSharedMaterials(materialScratch);
+                    if (existing.sourceMesh == mesh && existing.materialSignature == BasisTraceCutouts.Signature(materialScratch))
                     {
                         existing.seen = true;
                         continue;
@@ -529,7 +539,8 @@ namespace Basis.Rendering.RTAO
         {
             byte category = BasisTracedCategory.For(renderer.gameObject.layer, BasisRTAOSceneSettings.AvatarLayers.value);
             Matrix4x4 matrix = renderer.transform.localToWorldMatrix;
-            int[] handles = AddInstances(mesh, matrix, category);
+            renderer.GetSharedMaterials(materialScratch);
+            int[] handles = AddInstances(mesh, matrix, category, out int[] cutoutIds);
             if (handles == null)
                 return;
 
@@ -542,6 +553,8 @@ namespace Basis.Rendering.RTAO
                 instanceMesh = mesh,
                 matrix = matrix,
                 handles = handles,
+                cutoutIds = cutoutIds,
+                materialSignature = BasisTraceCutouts.Signature(materialScratch),
                 isStatic = renderer.gameObject.isStatic,
                 seen = true,
                 category = category
@@ -728,13 +741,34 @@ namespace Basis.Rendering.RTAO
         /// Registers one mesh, tagged with which half of the room it is. The tag costs nothing while this
         /// structure is the only one tracing it - a ray asking for everything still hits every instance -
         /// and it is what allows a single structure to serve two effects that want different halves.
+        ///
+        /// Reads the renderer's materials from materialScratch. A blended submesh stays out: glass and glows
+        /// do not close a corner off. A cutout one is added non opaque, so a ray asks before it stops at it.
         /// </summary>
-        private int[] AddInstances(Mesh mesh, Matrix4x4 matrix, byte category)
+        private int[] AddInstances(Mesh mesh, Matrix4x4 matrix, byte category, out int[] cutoutIds)
         {
             int subMeshCount = mesh.subMeshCount;
             int[] handles = new int[subMeshCount];
+            cutoutIds = null;
             for (int i = 0; i < subMeshCount; i++)
             {
+                handles[i] = -1;
+                Material material = BasisTraceCutouts.ForSubMesh(materialScratch, i);
+                BasisTraceSurface surface = BasisTraceCutouts.Classify(material);
+                if (surface == BasisTraceSurface.Blend)
+                {
+                    continue;
+                }
+                int cutoutId = surface == BasisTraceSurface.Cutout ? AddCutout(mesh, i, material) : -1;
+                if (cutoutId >= 0)
+                {
+                    if (cutoutIds == null)
+                    {
+                        cutoutIds = new int[subMeshCount];
+                        Array.Fill(cutoutIds, -1);
+                    }
+                    cutoutIds[i] = cutoutId;
+                }
                 try
                 {
                     MeshInstanceDesc desc = new MeshInstanceDesc(mesh, i)
@@ -744,18 +778,64 @@ namespace Basis.Rendering.RTAO
                         // illumination can be traced with only the half this effect asked for. See BasisTracedCategory.
                         mask = category,
                         enableTriangleCulling = false,
-                        opaqueGeometry = true
+                        opaqueGeometry = cutoutId < 0
                     };
+                    if (cutoutId >= 0)
+                    {
+                        desc.instanceID = (uint)cutoutId;
+                    }
                     handles[i] = accelStruct.AddInstance(desc);
                 }
                 catch (Exception)
                 {
                     for (int j = 0; j < i; j++)
-                        accelStruct.RemoveInstance(handles[j]);
+                    {
+                        if (handles[j] >= 0)
+                        {
+                            accelStruct.RemoveInstance(handles[j]);
+                        }
+                    }
+                    ReleaseCutouts(cutoutIds);
+                    cutoutIds = null;
                     return null;
                 }
             }
             return handles;
+        }
+
+        private int AddCutout(Mesh mesh, int subMesh, Material material)
+        {
+            int id = freeCutoutIds.Count > 0 ? freeCutoutIds[freeCutoutIds.Count - 1] : cutoutIdEnd;
+            if (!cutouts.TryAdd(id, mesh, subMesh, material))
+            {
+                return -1;
+            }
+            if (freeCutoutIds.Count > 0)
+            {
+                freeCutoutIds.RemoveAt(freeCutoutIds.Count - 1);
+            }
+            else
+            {
+                cutoutIdEnd++;
+            }
+            return id;
+        }
+
+        private void ReleaseCutouts(int[] ids)
+        {
+            if (ids == null)
+            {
+                return;
+            }
+            for (int i = 0; i < ids.Length; i++)
+            {
+                if (ids[i] < 0)
+                {
+                    continue;
+                }
+                cutouts.Remove(ids[i]);
+                freeCutoutIds.Add(ids[i]);
+            }
         }
 
         /// <summary>
@@ -779,6 +859,8 @@ namespace Basis.Rendering.RTAO
             Mesh registered = entry.instanceMesh;
             entry.handles = null;
             entry.instanceMesh = null;
+            ReleaseCutouts(entry.cutoutIds);
+            entry.cutoutIds = null;
             if (handles == null)
                 return;
 
@@ -790,6 +872,10 @@ namespace Basis.Rendering.RTAO
 
             for (int i = 0; i < handles.Length; i++)
             {
+                if (handles[i] < 0)
+                {
+                    continue;
+                }
                 try
                 {
                     accelStruct.RemoveInstance(handles[i]);
@@ -856,6 +942,8 @@ namespace Basis.Rendering.RTAO
                 // RemoveEntry sweep below — and so ReleaseInstances — from arming the flag again.
                 entry.handles = null;
                 entry.instanceMesh = null;
+                ReleaseCutouts(entry.cutoutIds);
+                entry.cutoutIds = null;
 
                 Mesh geometry = entry.sourceMesh;
                 if (entry.renderer == null || entry.transform == null || !IsUsableMesh(geometry))
@@ -865,7 +953,9 @@ namespace Basis.Rendering.RTAO
                 }
 
                 entry.matrix = entry.transform.localToWorldMatrix;
-                entry.handles = AddInstances(geometry, entry.matrix, entry.category);
+                entry.renderer.GetSharedMaterials(materialScratch);
+                entry.materialSignature = BasisTraceCutouts.Signature(materialScratch);
+                entry.handles = AddInstances(geometry, entry.matrix, entry.category, out entry.cutoutIds);
                 if (entry.handles == null)
                 {
                     pendingRemoval.Add(pair.Key);
@@ -930,7 +1020,12 @@ namespace Basis.Rendering.RTAO
 
                 entry.matrix = matrix;
                 for (int i = 0; i < entry.handles.Length; i++)
-                    accelStruct.UpdateInstanceTransform(entry.handles[i], matrix);
+                {
+                    if (entry.handles[i] >= 0)
+                    {
+                        accelStruct.UpdateInstanceTransform(entry.handles[i], matrix);
+                    }
+                }
                 structureDirty = true;
             }
 
@@ -974,6 +1069,9 @@ namespace Basis.Rendering.RTAO
                 accelStruct.Dispose();
                 accelStruct = null;
             }
+            cutouts.Dispose();
+            freeCutoutIds.Clear();
+            cutoutIdEnd = 0;
             needsReset = false;
             entries.Clear();
             pendingRemoval.Clear();

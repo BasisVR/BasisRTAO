@@ -1,0 +1,29 @@
+{
+    "name": "Basis.RTAO.Settings",
+    "rootNamespace": "",
+    "references": [
+        "Basis Framework",
+        "BasisCommon",
+        "BasisSettings",
+        "Basis.RTAO"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [
+        "WebGL"
+    ],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "BASIS_FRAMEWORK_EXISTS"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.basis.framework",
+            "expression": "",
+            "define": "BASIS_FRAMEWORK_EXISTS"
+        }
+    ],
+    "noEngineReferences": false
+}

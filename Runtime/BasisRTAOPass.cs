@@ -615,10 +615,17 @@ namespace Basis.Rendering.RTAO
                     // build - the borrower is simply the one that gets there first. Build clears the dirty
                     // flag, so the later pass finds nothing to do rather than building it twice.
                     IRayTracingAccelStruct structure;
+                    // The table of this structure or none: instance ids of one mean nothing in the other. The scene's own
+                    // stands in for "none", because the kernel needs its bindings filled whether it reads them or not.
+                    BasisTraceCutouts cutouts = data.scene.Cutouts;
+                    int cutoutCount = cutouts.Count;
                     if (data.sharedStructure != null)
                     {
                         BasisRTAOFeature.SharedStructureBuilder?.Invoke(cmd);
                         structure = data.sharedStructure;
+                        BasisTraceCutouts shared = BasisRTAOFeature.SharedCutoutsProvider?.Invoke();
+                        cutouts = shared ?? cutouts;
+                        cutoutCount = shared != null ? shared.Count : 0;
                     }
                     else
                     {
@@ -641,6 +648,12 @@ namespace Basis.Rendering.RTAO
                     shader.SetIntParam(cmd, BasisRTAOShaderIds.FrameIndex, data.frameIndex);
                     shader.SetIntParam(cmd, BasisRTAOShaderIds.StereoCoherent, data.stereoCoherent);
                     shader.SetIntParam(cmd, BasisRTAOShaderIds.TraceMask, data.traceMask);
+
+                    cutouts.Upload(cmd);
+                    shader.SetBufferParam(cmd, BasisTraceCutouts.InstancesId, cutouts.Instances);
+                    shader.SetBufferParam(cmd, BasisTraceCutouts.UvsId, cutouts.Uvs);
+                    shader.SetTextureParam(cmd, BasisTraceCutouts.MasksId, cutouts.Masks);
+                    shader.SetIntParam(cmd, BasisTraceCutouts.CountId, cutoutCount);
 
                     GraphicsBuffer scratch = data.context.GetTraceScratch(data.width, data.height, data.viewCount);
                     shader.Dispatch(cmd, scratch, (uint)data.width, (uint)data.height, (uint)data.viewCount);

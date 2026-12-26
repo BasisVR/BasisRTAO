@@ -3,7 +3,7 @@
 
 #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Common.hlsl"
 #include "Packages/com.unity.render-pipelines.core/Runtime/UnifiedRayTracing/Common.hlsl"
-#include "Packages/com.unity.render-pipelines.core/Runtime/UnifiedRayTracing/TraceRayAndQueryHit.hlsl"
+#include "Packages/com.basis.common/BasisTraceCutouts.hlsl"
 #include "Packages/com.basis.rtao/Shaders/BasisRTAOCommon.hlsl"
 
 UNIFIED_RT_DECLARE_ACCEL_STRUCT(_BasisRtaoAccel);
@@ -156,7 +156,7 @@ void RayGenExecute(UnifiedRT::DispatchInfo dispatchInfo)
             bool anyHit = false;
             if (solidMask != 0u)
             {
-                UnifiedRT::Hit solid = UnifiedRT::TraceRayClosestHit(dispatchInfo, accelStruct, solidMask, ray, 0);
+                UnifiedRT::Hit solid = BasisTraceClosestHit(dispatchInfo, accelStruct, solidMask, ray, 0);
                 if (solid.IsValid()) { best = solid.hitDistance; anyHit = true; }
             }
             if (proxyMask != 0u)
@@ -198,7 +198,7 @@ void RayGenExecute(UnifiedRT::DispatchInfo dispatchInfo)
             // Real geometry keeps the cheap any-hit; only the capsules pay for a closest-hit walk, and only
             // when the first trace found nothing to stop the ray anyway.
             bool occluded = solidMask != 0u
-                && UnifiedRT::TraceRayAnyHit(dispatchInfo, accelStruct, solidMask, ray, 0);
+                && BasisTraceAnyHit(dispatchInfo, accelStruct, solidMask, ray, 0);
             if (!occluded && proxyMask != 0u)
             {
                 float proxyDistance;

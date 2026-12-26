@@ -83,6 +83,9 @@ namespace Basis.Rendering.RTAO
         /// </summary>
         public static Action<CommandBuffer> SharedStructureBuilder;
 
+        // Keyed by the shared structure's own instance ids. Null when its owner keeps none, and then everything in it is solid.
+        public static Func<BasisTraceCutouts> SharedCutoutsProvider;
+
         public static bool HasSkinnedModeOverride;
         public static BasisRTAOSkinnedMode SkinnedModeOverride = BasisRTAOSkinnedMode.Off;
         public static bool HasDebugViewOverride;
