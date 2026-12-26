@@ -17,6 +17,7 @@ namespace Basis.Rendering.RTAO.Tests
         private BasisRTAOGpuHarness harness;
         private BasisRTAOContext context;
         private IRayTracingAccelStruct accelStruct;
+        private BasisTraceCutouts cutouts;
         private readonly List<Mesh> meshes = new List<Mesh>();
 
         [SetUp]
@@ -24,6 +25,7 @@ namespace Basis.Rendering.RTAO.Tests
         {
             BasisRTAOGpuHarness.SkipUnlessComputeIsAvailable();
             harness = new BasisRTAOGpuHarness();
+            cutouts = new BasisTraceCutouts();
 
             BasisRTAOResources resources = ScriptableObject.CreateInstance<BasisRTAOResources>();
             harness.Track(resources);
@@ -39,6 +41,8 @@ namespace Basis.Rendering.RTAO.Tests
         {
             accelStruct?.Dispose();
             accelStruct = null;
+            cutouts?.Dispose();
+            cutouts = null;
             context?.Dispose();
             context = null;
 
@@ -109,6 +113,52 @@ namespace Basis.Rendering.RTAO.Tests
             Assert.Less(under, 0.35f, $"A ceiling 5 cm above the surface must occlude most of the hemisphere, got {under:F3}.");
             Assert.Greater(away, 0.9f, $"A point 40 m from the only occluder must stay open, got {away:F3}.");
             Assert.Greater(away - under, 0.5f, "The occluded and open regions must separate clearly.");
+        }
+
+        // The left half of the ceiling's texture is a hole, the right half is solid.
+        private Material CutoutMaterial()
+        {
+            Texture2D texture = harness.Track(new Texture2D(64, 64, TextureFormat.RGBA32, false, true));
+            Color[] pixels = new Color[64 * 64];
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                pixels[i] = new Color(1f, 1f, 1f, i % 64 < 32 ? 0f : 1f);
+            }
+            texture.SetPixels(pixels);
+            texture.Apply(false, false);
+            Material material = harness.Track(new Material(AssetDatabase.LoadAssetAtPath<Shader>("Packages/com.unity.render-pipelines.universal/Shaders/Lit.shader")));
+            material.SetTexture("_BaseMap", texture);
+            material.SetFloat("_AlphaClip", 1f);
+            material.SetFloat("_Cutoff", 0.5f);
+            material.EnableKeyword("_ALPHATEST_ON");
+            material.renderQueue = (int)RenderQueue.AlphaTest;
+            return material;
+        }
+
+        [Test]
+        public void HolesInACutoutLetRaysThrough()
+        {
+            BuildScene(withCeiling: true, ceilingMaterial: CutoutMaterial());
+            Assert.AreEqual(1, cutouts.Count);
+            Vector4[] result = Trace(SamplePoints(new Vector3(-1.5f, 0f, 0f), new Vector3(1.5f, 0f, 0f)), radius: 1f, rays: 8);
+
+            Assert.Greater(MeanVisibility(result, 0), 0.9f, "Under the hole the surface must stay open.");
+            Assert.Less(MeanVisibility(result, 1), 0.35f, "Under the solid half the ceiling must still occlude.");
+        }
+
+        [Test]
+        public void OnlyMaterialsThatCutOutAreTested()
+        {
+            Material material = CutoutMaterial();
+            Assert.AreEqual(BasisTraceSurface.Cutout, BasisTraceCutouts.Classify(material));
+            material.DisableKeyword("_ALPHATEST_ON");
+            material.SetFloat("_AlphaClip", 0f);
+            material.SetOverrideTag("RenderType", "Opaque");
+            material.renderQueue = (int)RenderQueue.Geometry;
+            Assert.AreEqual(BasisTraceSurface.Opaque, BasisTraceCutouts.Classify(material));
+            material.renderQueue = (int)RenderQueue.Transparent;
+            Assert.AreEqual(BasisTraceSurface.Blend, BasisTraceCutouts.Classify(material));
+            Assert.AreEqual(BasisTraceSurface.Opaque, BasisTraceCutouts.Classify(null));
         }
 
         [Test]
@@ -233,7 +283,7 @@ namespace Basis.Rendering.RTAO.Tests
             meshes.Clear();
         }
 
-        private void BuildScene(bool withCeiling, float ceilingHeight = 0.05f)
+        private void BuildScene(bool withCeiling, float ceilingHeight = 0.05f, Material ceilingMaterial = null)
         {
             accelStruct = context.CreateAccelerationStructure();
 
@@ -251,12 +301,14 @@ namespace Basis.Rendering.RTAO.Tests
             {
                 Mesh ceiling = Quad(6f);
                 meshes.Add(ceiling);
+                bool cutout = cutouts.TryAdd(3, ceiling, 0, ceilingMaterial);
                 accelStruct.AddInstance(new MeshInstanceDesc(ceiling)
                 {
                     localToWorldMatrix = Matrix4x4.Translate(new Vector3(0f, ceilingHeight, 0f)),
                     mask = 0xff,
+                    instanceID = 3,
                     enableTriangleCulling = false,
-                    opaqueGeometry = true
+                    opaqueGeometry = !cutout
                 });
             }
 
@@ -283,6 +335,7 @@ namespace Basis.Rendering.RTAO.Tests
                 new Vector3(half, 0f, half),
                 new Vector3(-half, 0f, half)
             });
+            mesh.SetUVs(0, new List<Vector2> { new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f) });
             mesh.SetTriangles(new[] { 0, 2, 1, 0, 3, 2 }, 0);
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
@@ -386,6 +439,12 @@ namespace Basis.Rendering.RTAO.Tests
                 shader.SetIntParam(cmd, BasisRTAOShaderIds.ViewCount, Slices);
                 shader.SetIntParam(cmd, BasisRTAOShaderIds.FrameIndex, 3);
                 shader.SetIntParam(cmd, BasisRTAOShaderIds.StereoCoherent, 1);
+                shader.SetIntParam(cmd, BasisRTAOShaderIds.TraceMask, 0xff);
+                cutouts.Upload(cmd);
+                shader.SetBufferParam(cmd, BasisTraceCutouts.InstancesId, cutouts.Instances);
+                shader.SetBufferParam(cmd, BasisTraceCutouts.UvsId, cutouts.Uvs);
+                shader.SetTextureParam(cmd, BasisTraceCutouts.MasksId, cutouts.Masks);
+                shader.SetIntParam(cmd, BasisTraceCutouts.CountId, cutouts.Count);
                 shader.Dispatch(cmd, context.GetTraceScratch(Width, Height, Slices), Width, Height, Slices);
                 Graphics.ExecuteCommandBuffer(cmd);
             }

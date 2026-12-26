@@ -86,6 +86,16 @@ namespace Basis.Rendering.RTAO.Tests
         }
 
         [Test]
+        public void SurfacesWithoutShadowsOccludeByDefault()
+        {
+            Renderer renderer = Cube().GetComponent<Renderer>();
+            renderer.shadowCastingMode = ShadowCastingMode.Off;
+            BasisRTAOSceneSettings settings = BasisRTAOSceneSettings.Default;
+            settings.layerMask = ~0;
+            Assert.IsTrue(BasisRTAOScene.ShouldInclude(renderer, settings));
+        }
+
+        [Test]
         public void ShadowsOnlyRendererStillOccludes()
         {
             Renderer renderer = Cube().GetComponent<Renderer>();
