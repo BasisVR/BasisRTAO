@@ -27,6 +27,7 @@ Shader "Hidden/Basis/RTAO/Prepass"
             float4 _BasisRtaoReference;
             float4 _BasisRtaoFullSize;
             float4 _BasisRtaoComposite;
+            float4 _BasisRtaoMirrorDepth[2];
             int _BasisRtaoScale;
             int _BasisRtaoUseCameraNormals;
 
@@ -57,6 +58,23 @@ Shader "Hidden/Basis/RTAO/Prepass"
                 #else
                     return deviceDepth >= 1.0;
                 #endif
+            }
+
+            float LinearDepth(int2 coord, float deviceDepth)
+            {
+                #if defined(UNITY_STEREO_INSTANCING_ENABLED) || defined(UNITY_STEREO_MULTIVIEW_ENABLED)
+                    float4 mirrorDepth = _BasisRtaoMirrorDepth[unity_StereoEyeIndex];
+                #else
+                    float4 mirrorDepth = _BasisRtaoMirrorDepth[0];
+                #endif
+                float linearDepth = LinearEyeDepth(deviceDepth, _ZBufferParams);
+                UNITY_BRANCH
+                if (any(mirrorDepth != 0.0))
+                {
+                    float2 positionNDC = (float2(coord) + 0.5) * _BasisRtaoFullSize.zw;
+                    linearDepth = BasisRtaoMirrorViewDepth(mirrorDepth, ComputeClipSpacePosition(positionNDC, deviceDepth), _ProjectionParams.z);
+                }
+                return linearDepth;
             }
 
             /// Builds one tangent from the two neighbours along a step.
@@ -91,9 +109,9 @@ Shader "Hidden/Basis/RTAO/Prepass"
                 float tolerance = 0.01 * centerLinear;
 
                 float weightForward = skyForward ? 0.0
-                    : tolerance / (tolerance + abs(LinearEyeDepth(depthForward, _ZBufferParams) - centerLinear));
+                    : tolerance / (tolerance + abs(LinearDepth(bestCoord + step, depthForward) - centerLinear));
                 float weightBackward = skyBackward ? 0.0
-                    : tolerance / (tolerance + abs(LinearEyeDepth(depthBackward, _ZBufferParams) - centerLinear));
+                    : tolerance / (tolerance + abs(LinearDepth(bestCoord - step, depthBackward) - centerLinear));
 
                 float sumWeight = weightForward + weightBackward;
                 if (sumWeight < 1e-8)
@@ -113,13 +131,13 @@ Shader "Hidden/Basis/RTAO/Prepass"
                 UNITY_BRANCH
                 if (_BasisRtaoScale > 1)
                 {
-                    float bestLinear = IsSky(bestDepth) ? 1e30 : LinearEyeDepth(bestDepth, _ZBufferParams);
+                    float bestLinear = IsSky(bestDepth) ? 1e30 : LinearDepth(baseCoord, bestDepth);
                     UNITY_UNROLL
                     for (int t = 1; t < 4; ++t)
                     {
                         int2 coord = baseCoord + int2(t & 1, t >> 1);
                         float depth = LoadDeviceDepth(coord);
-                        float linearDepth = IsSky(depth) ? 1e30 : LinearEyeDepth(depth, _ZBufferParams);
+                        float linearDepth = IsSky(depth) ? 1e30 : LinearDepth(coord, depth);
                         if (linearDepth < bestLinear)
                         {
                             bestLinear = linearDepth;
@@ -134,7 +152,7 @@ Shader "Hidden/Basis/RTAO/Prepass"
                 // cascade for them rather than resolving an occlusion that is then multiplied by zero. The
                 // block picked the nearest of its four depths, so a block straddling the boundary keeps
                 // whichever part of it can still darken.
-                float centerLinear = IsSky(bestDepth) ? 0.0 : LinearEyeDepth(bestDepth, _ZBufferParams);
+                float centerLinear = IsSky(bestDepth) ? 0.0 : LinearDepth(bestCoord, bestDepth);
 
                 FragOutput output;
                 if (IsSky(bestDepth) || (COMPOSITE_FADE_END > 0.0 && centerLinear >= COMPOSITE_FADE_END))

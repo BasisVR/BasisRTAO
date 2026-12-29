@@ -25,6 +25,9 @@ namespace Basis.Rendering.RTAO
         private static readonly List<BasisRTAOFeature> Live = new List<BasisRTAOFeature>();
 
         private BasisRTAOPass pass;
+        // For mirrors with ray tracing off while the player's own view has it on. A pass drops everything it holds when
+        // its backend changes, so the two cannot take turns on one.
+        private BasisRTAOPass screenSpaceMirrorPass;
         private BasisRTAODebugPass debugPass;
         private BasisRTAOAfterOpaquePass afterOpaquePass;
         private bool loggedFailure;
@@ -122,8 +125,22 @@ namespace Basis.Rendering.RTAO
                 Live[i]?.Pass?.Scene?.MarkDirty();
         }
 
+        public static bool IsMirror(Camera camera)
+        {
+            return camera != null && camera.TryGetComponent(out UniversalAdditionalCameraData data) && data.isMirrorReflectionCamera;
+        }
+
+        private static bool TracesRays(Camera camera)
+        {
+            return camera == null || !camera.TryGetComponent(out UniversalAdditionalCameraData data) || !data.isMirrorReflectionCamera || data.mirrorRayTracing;
+        }
+
         public static bool AcceptsCamera(Camera camera)
         {
+            if (camera != null && camera.TryGetComponent(out UniversalAdditionalCameraData data) && data.isMirrorReflectionCamera && !data.mirrorAmbientOcclusion)
+            {
+                return false;
+            }
             Func<Camera, bool> filter = CameraFilter;
             return filter == null || filter(camera);
         }
@@ -213,13 +230,25 @@ namespace Basis.Rendering.RTAO
                 return;
             }
 
-            pass.Setup(resources, ResolveSettings(), ResolveSceneSettings(), TracingMode, ApplyMode, DebugViewActive);
-            if (!pass.EnsureReady())
+            BasisRTAOPass active = pass;
+            BasisRTAOTracingMode mode = TracingMode;
+            if (BasisRTAOTracing.IsRayTraced(resolved) && !TracesRays(renderingData.cameraData.camera))
+            {
+                active = screenSpaceMirrorPass ??= new BasisRTAOPass();
+                mode = BasisRTAOTracingMode.ScreenSpace;
+            }
+            else
+            {
+                screenSpaceMirrorPass?.History.Evict(Time.frameCount);
+            }
+
+            active.Setup(resources, ResolveSettings(), ResolveSceneSettings(), mode, ApplyMode, DebugViewActive);
+            if (!active.EnsureReady())
             {
                 if (!loggedFailure)
                 {
                     loggedFailure = true;
-                    Debug.LogWarning($"[BasisRTAO] disabled: {pass.Failure}");
+                    Debug.LogWarning($"[BasisRTAO] disabled: {active.Failure}");
                 }
                 return;
             }
@@ -231,18 +260,18 @@ namespace Basis.Rendering.RTAO
             // normals texture to no MSAA ("Never use MSAA for the normal texture!"). Render graph refuses to
             // build the pass. Both renderers here have depth priming Forced, so the normal reconstruction has
             // to be good enough on its own.
-            pass.ConfigureInput(ScriptableRenderPassInput.Depth);
-            renderer.EnqueuePass(pass);
+            active.ConfigureInput(ScriptableRenderPassInput.Depth);
+            renderer.EnqueuePass(active);
 
             if (ApplyMode == BasisRTAOApplyMode.AfterOpaque && afterOpaquePass != null)
             {
-                afterOpaquePass.Setup(pass.CompositeMaterial);
+                afterOpaquePass.Setup(active.CompositeMaterial);
                 renderer.EnqueuePass(afterOpaquePass);
             }
 
             if (DebugViewActive && debugPass != null)
             {
-                debugPass.Setup(pass.CompositeMaterial, DebugStage);
+                debugPass.Setup(active.CompositeMaterial, DebugStage);
                 renderer.EnqueuePass(debugPass);
             }
         }
@@ -252,6 +281,8 @@ namespace Basis.Rendering.RTAO
             Live.Remove(this);
             pass?.Dispose();
             pass = null;
+            screenSpaceMirrorPass?.Dispose();
+            screenSpaceMirrorPass = null;
             debugPass = null;
             afterOpaquePass = null;
         }

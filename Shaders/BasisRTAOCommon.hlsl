@@ -130,6 +130,13 @@ float2 BasisRtaoProjectToScreenUV(float4x4 viewProj, float3 positionWS, out floa
     return clip.xy / max(1e-6, clip.w) * 0.5 + 0.5;
 }
 
+/// View depth in a mirror, whose tilted near plane _ZBufferParams knows nothing about. coefficients come from
+/// BasisRTAOPass.MirrorDepthOf. Kept no further than the far plane, where the tilt runs into infinity.
+float BasisRtaoMirrorViewDepth(float4 coefficients, float4 clipSpacePosition, float farPlane)
+{
+    return rcp(max(dot(coefficients, clipSpacePosition), rcp(farPlane)));
+}
+
 float BasisRtaoViewDepth(float3 positionWS, float3 referencePositionWS, float3 viewForwardWS)
 {
     return dot(positionWS - referencePositionWS, viewForwardWS);

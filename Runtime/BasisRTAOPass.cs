@@ -54,6 +54,7 @@ namespace Basis.Rendering.RTAO
         public static readonly int BlurDirection = Shader.PropertyToID("_BasisRtaoBlurDirection");
         public static readonly int HasHistory = Shader.PropertyToID("_BasisRtaoHasHistory");
         public static readonly int Composite = Shader.PropertyToID("_BasisRtaoComposite");
+        public static readonly int MirrorDepth = Shader.PropertyToID("_BasisRtaoMirrorDepth");
         public static readonly int AccelStruct = Shader.PropertyToID("_BasisRtaoAccel");
         public static readonly int TraceMask = Shader.PropertyToID("_BasisRtaoTraceMask");
         public static readonly int ScreenParams = Shader.PropertyToID("_BasisRtaoScreenParams");
@@ -110,6 +111,7 @@ namespace Basis.Rendering.RTAO
         // plane each walk lies in.
         private readonly Vector4[] screenAxisX = new Vector4[2];
         private readonly Vector4[] screenAxisY = new Vector4[2];
+        private readonly Vector4[] mirrorDepth = new Vector4[2];
 
         private BasisRTAOResources resources;
         private BasisRTAOContext context;
@@ -315,6 +317,15 @@ namespace Basis.Rendering.RTAO
             return ViewCountOf(cameraData.xr.enabled, cameraData.xr.singlePassEnabled);
         }
 
+        /// <summary>
+        /// A mirror tilts its near plane onto the glass, so the camera's near and far no longer say how deep a depth
+        /// value is. One over the view depth is still linear in clip space, and these are its four factors.
+        /// </summary>
+        public static Vector4 MirrorDepthOf(Matrix4x4 projection)
+        {
+            return GL.GetGPUProjectionMatrix(projection, true).inverse.GetRow(3);
+        }
+
         public static Vector4 ViewPlaneOf(Matrix4x4 viewMatrix)
         {
             Vector3 forward = new Vector3(-viewMatrix.m20, -viewMatrix.m21, -viewMatrix.m22);
@@ -455,11 +466,14 @@ namespace Basis.Rendering.RTAO
                     return;
             }
 
+            bool mirror = BasisRTAOFeature.IsMirror(camera);
             for (int eye = 0; eye < 2; eye++)
             {
                 int sourceEye = eye < viewCount ? eye : 0;
                 Matrix4x4 view = cameraData.GetViewMatrix(sourceEye);
-                viewProjection[eye] = cameraData.GetProjectionMatrix(sourceEye) * view;
+                Matrix4x4 projection = cameraData.GetProjectionMatrix(sourceEye);
+                viewProjection[eye] = projection * view;
+                mirrorDepth[eye] = mirror ? MirrorDepthOf(projection) : Vector4.zero;
                 viewPlane[eye] = ViewPlaneOf(view);
                 // For a rotation the inverse is the transpose, so the world direction that lands on view +x
                 // is the view matrix's first ROW; likewise up. Rows 0 and 1 are pure rotation - Unity's
@@ -514,7 +528,7 @@ namespace Basis.Rendering.RTAO
                 RecordScreenSpace(renderGraph, positionTexture, normalTexture, rawTexture, referenceVector, traceSizeVector, traceSize, viewCount, projectionScale, orthographicScale);
             }
             RecordTemporal(renderGraph, positionTexture, normalTexture, rawTexture, historyIn, historyDepthIn, historyOut, historyDepthOut,
-                referenceVector, traceSizeVector, traceSize, viewCount, hasHistory);
+                referenceVector, traceSizeVector, traceSize, viewCount, hasHistory, HistoryFrames(settings.temporalFrames, mirror ? historyEntry.frameGap : 1));
 
             TextureHandle denoised = historyOut;
             int denoisePasses = settings.blurMaxRadius > 0 ? settings.denoisePasses : 0;
@@ -551,7 +565,7 @@ namespace Basis.Rendering.RTAO
             TextureHandle resolved = UniversalRenderer.CreateRenderGraphTexture(renderGraph, resolvedDescriptor, "_ScreenSpaceOcclusionTexture", false, FilterMode.Bilinear);
 
             RecordComposite(renderGraph, resourceData, denoised, historyDepthOut, resolved,
-                new Vector4(traceSize.x, traceSize.y, 1f / traceSize.x, 1f / traceSize.y), compositeVector, scale);
+                new Vector4(traceSize.x, traceSize.y, 1f / traceSize.x, 1f / traceSize.y), fullSize, compositeVector, scale);
             if (applyMode == BasisRTAOApplyMode.Lighting)
                 RecordGlobal(renderGraph, resolved);
 
@@ -581,6 +595,7 @@ namespace Basis.Rendering.RTAO
                 prepassMaterial.SetVector(BasisRTAOShaderIds.Reference, reference);
                 prepassMaterial.SetVector(BasisRTAOShaderIds.FullSize, fullSize);
                 prepassMaterial.SetVector(BasisRTAOShaderIds.Composite, composite);
+                prepassMaterial.SetVectorArray(BasisRTAOShaderIds.MirrorDepth, mirrorDepth);
                 prepassMaterial.SetInteger(BasisRTAOShaderIds.Scale, scale);
                 bool hasCameraNormals = (input & ScriptableRenderPassInput.Normal) != 0 && resourceData.cameraNormalsTexture.IsValid();
                 prepassMaterial.SetInteger(BasisRTAOShaderIds.UseCameraNormals, hasCameraNormals ? 1 : 0);
@@ -758,7 +773,7 @@ namespace Basis.Rendering.RTAO
 
         private void RecordTemporal(RenderGraph renderGraph, TextureHandle position, TextureHandle normal, TextureHandle raw,
             TextureHandle historyIn, TextureHandle historyDepthIn, TextureHandle historyOut, TextureHandle historyDepthOut,
-            Vector4 reference, Vector4 size, Vector2Int traceSize, int viewCount, bool hasHistory)
+            Vector4 reference, Vector4 size, Vector2Int traceSize, int viewCount, bool hasHistory, float historyFrames)
         {
             using (IComputeRenderGraphBuilder builder = renderGraph.AddComputePass<TemporalData>("BasisRTAO Temporal", out TemporalData data, profilingSampler))
             {
@@ -776,7 +791,7 @@ namespace Basis.Rendering.RTAO
                 data.previousViewPlane = previousViewPlane;
                 data.reference = reference;
                 data.size = size;
-                data.temporalParams = new Vector4(settings.temporalFrames, settings.temporalMinAlpha, settings.temporalDepthTolerance, settings.temporalNormalTolerance);
+                data.temporalParams = new Vector4(historyFrames, settings.temporalMinAlpha, settings.temporalDepthTolerance, settings.temporalNormalTolerance);
                 data.temporalClamp = new Vector4(settings.temporalVarianceGamma, VarianceFloorFor(EffectiveSampleCount()), 0f, 0f);
                 data.viewCount = viewCount;
                 data.hasHistory = hasHistory ? 1 : 0;
@@ -878,12 +893,14 @@ namespace Basis.Rendering.RTAO
         }
 
         private void RecordComposite(RenderGraph renderGraph, UniversalResourceData resourceData, TextureHandle ao, TextureHandle traceDepth,
-            TextureHandle target, Vector4 aoSize, Vector4 composite, int scale)
+            TextureHandle target, Vector4 aoSize, Vector4 fullSize, Vector4 composite, int scale)
         {
             using (IRasterRenderGraphBuilder builder = renderGraph.AddRasterRenderPass<CompositeData>("BasisRTAO Composite", out CompositeData data, profilingSampler))
             {
                 compositeMaterial.SetVector(BasisRTAOShaderIds.AOSize, aoSize);
+                compositeMaterial.SetVector(BasisRTAOShaderIds.FullSize, fullSize);
                 compositeMaterial.SetVector(BasisRTAOShaderIds.Composite, composite);
+                compositeMaterial.SetVectorArray(BasisRTAOShaderIds.MirrorDepth, mirrorDepth);
                 compositeMaterial.SetInteger(BasisRTAOShaderIds.Scale, scale);
 
                 data.material = compositeMaterial;
@@ -914,6 +931,12 @@ namespace Basis.Rendering.RTAO
         private int EffectiveSampleCount()
         {
             return BasisRTAOTracing.IsRayTraced(backend) ? settings.raysPerPixel : Mathf.Max(4, settings.raysPerPixel * 4);
+        }
+
+        /// <summary>How many of its own renders a camera accumulates over, so that one which skips frames remembers no longer in time.</summary>
+        public static float HistoryFrames(int temporalFrames, int frameGap)
+        {
+            return Mathf.Max(1f, temporalFrames / (float)Mathf.Max(1, frameGap));
         }
 
         public static float VarianceFloorFor(int sampleCount)

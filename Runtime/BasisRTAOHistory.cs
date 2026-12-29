@@ -20,6 +20,8 @@ namespace Basis.Rendering.RTAO
             public int writeIndex;
             public int lastUsedFrame;
             public int framesRendered;
+            /// <summary>Application frames between this camera's last two renders. More than one for a mirror that skips frames.</summary>
+            public int frameGap = 1;
             public bool valid;
 
             public RTHandle CurrentVisibility => visibility[writeIndex];
@@ -80,6 +82,7 @@ namespace Basis.Rendering.RTAO
                 Allocate(entry, camera, width, height, viewCount);
             }
 
+            entry.frameGap = entry.framesRendered > 0 ? Mathf.Max(1, frameCount - entry.lastUsedFrame) : 1;
             entry.lastUsedFrame = frameCount;
             return entry;
         }

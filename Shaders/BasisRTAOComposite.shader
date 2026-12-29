@@ -23,6 +23,8 @@ Shader "Hidden/Basis/RTAO/Composite"
 
         float4 _BasisRtaoAOSize;
         float4 _BasisRtaoComposite;
+        float4 _BasisRtaoFullSize;
+        float4 _BasisRtaoMirrorDepth[2];
         int _BasisRtaoScale;
 
         #define COMPOSITE_INTENSITY _BasisRtaoComposite.x
@@ -48,7 +50,16 @@ Shader "Hidden/Basis/RTAO/Composite"
             if (IsSky(deviceDepth))
                 return 1.0;
 
-            linearDepth = LinearEyeDepth(deviceDepth, _ZBufferParams);
+            float4 mirrorDepth = _BasisRtaoMirrorDepth[BASIS_RTAO_SLICE];
+            UNITY_BRANCH
+            if (any(mirrorDepth != 0.0))
+            {
+                linearDepth = BasisRtaoMirrorViewDepth(mirrorDepth, ComputeClipSpacePosition(positionSS * _BasisRtaoFullSize.zw, deviceDepth), _ProjectionParams.z);
+            }
+            else
+            {
+                linearDepth = LinearEyeDepth(deviceDepth, _ZBufferParams);
+            }
 
             // ShapeVisibility multiplies everything past the fade end by zero and the prepass stopped
             // tracing there for the same reason, so there is nothing here to gather.
