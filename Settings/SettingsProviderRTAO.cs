@@ -43,21 +43,54 @@ namespace Basis.BasisUI
             BasisSettingsDefaults.RayTracedAmbientOcclusionApply.ResetToDefault();
         }
 
+        /// <summary>The line under a row's name. A framework from before it had one shows the tooltip alone.</summary>
+        private static void Describe(PanelComponent row, string key)
+        {
+            if (BasisLocalization.TryGet(key, out string line))
+            {
+                row.Descriptor.SetDescription(line);
+            }
+        }
+
+        /// <summary>The card for the rows of a section that also holds a fold, so that the fold stands below the card and not in it.</summary>
+        private static PanelElementDescriptor AddCard(PanelElementDescriptor box)
+        {
+            box.SetBackgroundVisible(false);
+            PanelElementDescriptor card = PanelElementDescriptor.CreateNew(PanelElementDescriptor.ElementStyles.Group, box.ContentParent);
+            if (card.Header != null)
+            {
+                card.Header.gameObject.SetActive(false);
+            }
+            return card;
+        }
+
         private static void BuildSection(RectTransform container, RectTransform page)
         {
             PanelSectionToggle rtaoToggle = PanelSectionToggle.CreateNewEntry(container);
-            PanelElementDescriptor rtaoGroup = PanelSectionToggleHelpers.CreateCollapsibleContentGroup(
+            PanelElementDescriptor rtaoBox = PanelSectionToggleHelpers.CreateCollapsibleContentGroup(
                 rtaoToggle,
                 container,
                 BasisLocalization.Get("settings.graphics.rtao.title"),
                 showGroupTitle: false);
-            // Assigned with the fold below, read earlier by the relayout (same as giAdvanced).
-            PanelElementDescriptor rtaoAdvanced = null;
+            PanelElementDescriptor rtaoGroup = AddCard(rtaoBox);
+
+            // Same fold, same reason as global illumination: these were fixed values on the renderer
+            // feature, and moving one is how you find out which of them owns an artifact. The ray
+            // start offsets matter more here than they look - avatars are traced as capsules rather
+            // than as their real mesh, so a ray leaving a visible body surface can start inside that
+            // body's capsule and report itself fully occluded.
+            PanelSectionToggle rtaoAdvancedToggle = PanelSectionToggle.CreateNewEntry(rtaoBox.ContentParent);
+            PanelElementDescriptor rtaoAdvanced = PanelSectionToggleHelpers.CreateCollapsibleContentGroup(
+                rtaoAdvancedToggle,
+                rtaoBox.ContentParent,
+                BasisLocalization.TryGet("settings.smoothing.fine", out string fineTuning) ? fineTuning : BasisLocalization.Get("settings.graphics.rtao.advanced"),
+                showGroupTitle: false);
 
             PanelToggle toggleRtao = PanelToggle.CreateNewEntry(rtaoGroup.ContentParent);
             toggleRtao.AssignBinding(BasisSettingsDefaults.UseRayTracedAmbientOcclusion);
-            toggleRtao.Descriptor.SetTitle(BasisLocalization.Get("settings.graphics.rtao.enable"));
+            toggleRtao.Descriptor.SetTitle(BasisLocalization.Get("settings.graphics.rtao.title"));
             toggleRtao.Descriptor.SetTooltip(BasisLocalization.Get("settings.graphics.rtao.enable.tooltip"));
+            Describe(toggleRtao, "settings.graphics.rtao.enable.line");
             SettingsProviderBottleneckHints.Mark(toggleRtao, BasisFrameCostSide.Gpu);
 
             PanelDropdown dropdownRtaoSolution = PanelDropdown.CreateNewEntry(rtaoGroup.ContentParent);
@@ -72,6 +105,7 @@ namespace Basis.BasisUI
             PanelDropdown dropdownRtaoMode = PanelDropdown.CreateNewEntry(rtaoGroup.ContentParent);
             dropdownRtaoMode.Descriptor.SetTitle(BasisLocalization.Get("settings.graphics.rtao.mode"));
             dropdownRtaoMode.Descriptor.SetTooltip(SettingsProvider.WithRayTracingNote(BasisLocalization.Get("settings.graphics.rtao.mode.tooltip"), rtaoCanTrace));
+            Describe(dropdownRtaoMode, "settings.graphics.rtao.mode.line");
             dropdownRtaoMode.AssignLocalizedEntries(
                 new List<string> { "Screen Space", "Ray Traced" },
                 new List<string> { "settings.graphics.rtao.mode.screenSpace", "settings.graphics.rtao.mode.rayTraced" });
@@ -81,6 +115,7 @@ namespace Basis.BasisUI
             PanelDropdown dropdownRtaoQuality = PanelDropdown.CreateNewEntry(rtaoGroup.ContentParent);
             dropdownRtaoQuality.Descriptor.SetTitle(BasisLocalization.Get("settings.graphics.rtao.quality"));
             dropdownRtaoQuality.Descriptor.SetTooltip(BasisLocalization.Get("settings.graphics.rtao.quality.tooltip"));
+            Describe(dropdownRtaoQuality, "settings.graphics.rtao.quality.line");
             dropdownRtaoQuality.AssignLocalizedEntries(
                 new List<string> { "Low", "Medium", "High", "Ultra" },
                 new List<string> { "settings.graphics.quality.low", "settings.graphics.quality.medium", "settings.graphics.quality.high", "settings.graphics.quality.ultra" });
@@ -96,6 +131,7 @@ namespace Basis.BasisUI
                     false, 2, ValueDisplayMode.Raw),
                 BasisSettingsDefaults.RayTracedAmbientOcclusionIntensity);
             sliderRtaoIntensity.Descriptor.SetTooltip(BasisLocalization.Get("settings.graphics.rtao.intensity.tooltip"));
+            Describe(sliderRtaoIntensity, "settings.graphics.rtao.intensity.line");
 
             PanelSlider sliderRtaoRadius = PanelSlider.CreateEntryAndBind(
                 rtaoGroup.ContentParent,
@@ -106,22 +142,12 @@ namespace Basis.BasisUI
                     false, 2, ValueDisplayMode.Raw),
                 BasisSettingsDefaults.RayTracedAmbientOcclusionRadius);
             sliderRtaoRadius.Descriptor.SetTooltip(BasisLocalization.Get("settings.graphics.rtao.radius.tooltip"));
+            Describe(sliderRtaoRadius, "settings.graphics.rtao.radius.line");
             SettingsProviderBottleneckHints.Mark(sliderRtaoRadius, BasisFrameCostSide.Gpu);
 
             SettingsProvider.AddDeveloperGizmoToggle(rtaoGroup.ContentParent, "settings.developer.avatarProxy", BasisSettingsDefaults.GizmoAvatarProxy);
 
 
-            // Same fold, same reason as global illumination: these were fixed values on the renderer
-            // feature, and moving one is how you find out which of them owns an artifact. The ray
-            // start offsets matter more here than they look - avatars are traced as capsules rather
-            // than as their real mesh, so a ray leaving a visible body surface can start inside that
-            // body's capsule and report itself fully occluded.
-            PanelSectionToggle rtaoAdvancedToggle = PanelSectionToggle.CreateNewEntry(rtaoGroup.ContentParent);
-            rtaoAdvanced = PanelSectionToggleHelpers.CreateCollapsibleContentGroup(
-                rtaoAdvancedToggle,
-                rtaoGroup.ContentParent,
-                BasisLocalization.Get("settings.graphics.rtao.advanced"),
-                showGroupTitle: false);
             PanelDropdown dropdownRtaoApply = PanelDropdown.CreateNewEntry(rtaoAdvanced.ContentParent);
             dropdownRtaoApply.Descriptor.SetTitle(BasisLocalization.Get("settings.graphics.rtao.apply"));
             dropdownRtaoApply.Descriptor.SetTooltip(BasisLocalization.Get("settings.graphics.rtao.apply.tooltip"));
@@ -252,7 +278,7 @@ namespace Basis.BasisUI
                 showUnityAo(val && !basis);
                 bool tracesGeometry = basis && rtaoCanTrace && Basis.Rendering.RTAO.BasisRTAOTracing.IsRayTraced(
                     Basis.Rendering.RTAO.BasisRTAOTracing.Resolve(Basis.Rendering.RTAO.BasisRTAOSettingsMap.ReadMode(dropdownRtaoMode.Value)));
-                dropdownRtaoSolution.Descriptor.SetActive(val);
+                dropdownRtaoSolution.Descriptor.SetActive(val && BasisLightingSolutions.HasUnityAmbientOcclusion);
                 dropdownRtaoMode.Descriptor.SetActive(basis);
                 dropdownRtaoQuality.Descriptor.SetActive(basis);
                 sliderRtaoIntensity.Descriptor.SetActive(basis);
@@ -273,7 +299,7 @@ namespace Basis.BasisUI
 
                 // The fold goes with the effect, so switching occlusion off does not leave a section
                 // header standing over nothing.
-                rtaoAdvancedToggle.Descriptor.SetActive(basis);
+                PanelSectionToggleHelpers.SetSectionVisible(rtaoAdvancedToggle, rtaoAdvanced, basis);
 
                 // Falloff, contrast, the distance fade and the gloss relief shape the result whichever
                 // way it was gathered, so they stay for the screen space estimator too.
@@ -289,11 +315,12 @@ namespace Basis.BasisUI
                 sliderRtaoDistanceBias.Descriptor.SetActive(tracesGeometry);
             }
 
-            // Innermost open card first, as with global illumination.
-            void RebuildRtaoLayout() =>
-                PanelElementDescriptor.RebuildLayoutChain(
-                    rtaoAdvanced != null && rtaoAdvanced.gameObject.activeInHierarchy ? rtaoAdvanced.ContentParent : rtaoGroup.ContentParent,
-                    container);
+            // The card first, then from the innermost open box up to the page.
+            void RebuildRtaoLayout()
+            {
+                PanelElementDescriptor.RebuildLayoutChain(rtaoGroup.ContentParent, rtaoGroup.rectTransform);
+                PanelElementDescriptor.RebuildLayoutChain(rtaoAdvanced.gameObject.activeInHierarchy ? rtaoAdvanced.ContentParent : rtaoBox.ContentParent, page);
+            }
 
             SetRtaoRowsActive(toggleRtao.Value);
             dropdownRtaoSolution.OnValueChanged += (_) =>
@@ -317,7 +344,7 @@ namespace Basis.BasisUI
                 RebuildRtaoLayout();
             };
 
-            PanelSectionToggleHelpers.FinalizeCollapsibleGroup(rtaoToggle, rtaoGroup, false,
+            PanelSectionToggleHelpers.FinalizeCollapsibleGroup(rtaoToggle, rtaoBox, false,
                 _ => RebuildRtaoLayout());
         }
 
