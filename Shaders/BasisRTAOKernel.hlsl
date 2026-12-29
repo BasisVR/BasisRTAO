@@ -19,6 +19,8 @@ float4 _BasisRtaoSize;
 int _BasisRtaoRayCount;
 int _BasisRtaoViewCount;
 int _BasisRtaoFrameIndex;
+// The first row this dispatch covers. A photo is traced in strips.
+int _BasisRtaoFirstRow;
 int _BasisRtaoStereoCoherent;
 // Which halves of the structure this trace may hit. The structure can be shared with global
 // illumination, which wants its own answer, so the ray is what narrows it rather than the contents.
@@ -101,6 +103,7 @@ bool BasisRtaoTraceProxies(UnifiedRT::DispatchInfo dispatchInfo, UnifiedRT::RayT
 void RayGenExecute(UnifiedRT::DispatchInfo dispatchInfo)
 {
     uint3 id = dispatchInfo.dispatchThreadID;
+    id.y += (uint)_BasisRtaoFirstRow;
     if (id.x >= (uint)_BasisRtaoSize.x || id.y >= (uint)_BasisRtaoSize.y || id.z >= (uint)_BasisRtaoViewCount)
         return;
 

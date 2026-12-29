@@ -24,6 +24,7 @@ namespace Basis.Rendering.RTAO
         public static readonly int RayCount = Shader.PropertyToID("_BasisRtaoRayCount");
         public static readonly int ViewCount = Shader.PropertyToID("_BasisRtaoViewCount");
         public static readonly int FrameIndex = Shader.PropertyToID("_BasisRtaoFrameIndex");
+        public static readonly int FirstRow = Shader.PropertyToID("_BasisRtaoFirstRow");
         public static readonly int StereoCoherent = Shader.PropertyToID("_BasisRtaoStereoCoherent");
         public static readonly int PositionTex = Shader.PropertyToID("_BasisRtaoPositionTex");
         public static readonly int NormalTex = Shader.PropertyToID("_BasisRtaoNormalTex");
@@ -127,8 +128,26 @@ namespace Basis.Rendering.RTAO
         private BasisRTAOTracingMode tracingMode = BasisRTAOTracingMode.ScreenSpace;
         private BasisRTAOApplyMode applyMode = BasisRTAOApplyMode.Lighting;
         private BasisRTAOBackend backend = BasisRTAOBackend.None;
-        private bool debugView;
+        private bool debugView, photo;
         private int frameIndex;
+
+        private static double liveRays, lastRays;
+        private static int liveRaysFrame = -1;
+
+        /// <summary>All rays the newest whole frame traced, every camera together.</summary>
+        public static double RaysPerFrame => liveRaysFrame < Time.frameCount ? liveRaysFrame >= Time.frameCount - 2 ? liveRays : 0.0 : lastRays;
+
+        private static void CountRays(double rays)
+        {
+            if (liveRaysFrame != Time.frameCount)
+            {
+                lastRays = liveRaysFrame == Time.frameCount - 1 ? liveRays : 0.0;
+                liveRaysFrame = Time.frameCount;
+                liveRays = 0.0;
+            }
+            liveRays += rays;
+        }
+
         private string failure;
 
         public string Failure => failure;
@@ -161,6 +180,14 @@ namespace Basis.Rendering.RTAO
             }
 
             settings = rtaoSettings.Validated();
+            photo = BasisRTAOFeature.PhotoRays > 0 && BasisRTAOTracing.IsRayTraced(resolved);
+            if (photo)
+            {
+                settings.raysPerPixel = BasisRTAOFeature.PhotoRays;
+                settings.resolutionDivider = Mathf.Clamp(BasisRTAOFeature.PhotoDivider, 1, 4);
+                settings.blurMaxRadius = settings.raysPerPixel >= 128 ? 0 : settings.raysPerPixel >= 48 ? Mathf.Min(1, settings.blurMaxRadius) : settings.blurMaxRadius;
+                settings.blurMinRadius = Mathf.Min(settings.blurMinRadius, settings.blurMaxRadius);
+            }
             sceneSettings = rtaoSceneSettings;
             tracingMode = mode;
             applyMode = apply;
@@ -328,7 +355,7 @@ namespace Basis.Rendering.RTAO
             public IRayTracingAccelStruct sharedStructure;
             public TextureHandle position, normal, result;
             public Vector4 reference, trace, bias, size;
-            public int rayCount, viewCount, frameIndex, stereoCoherent;
+            public int rayCount, viewCount, frameIndex, stereoCoherent, rows;
             // Which halves of the structure this trace is allowed to hit. The structure may hold more than
             // this effect asked for - it is shared with global illumination, which has its own answer to
             // the same question - so the ray, not the structure, is what narrows it.
@@ -450,7 +477,7 @@ namespace Basis.Rendering.RTAO
             previousViewPlane[0] = historyEntry.previousViewPlane[0];
             previousViewPlane[1] = historyEntry.previousViewPlane[1];
             bool resetHistory = camera != null && camera.TryGetComponent(out UniversalAdditionalCameraData additionalCameraData) && additionalCameraData.resetHistory;
-            bool hasHistory = historyEntry.framesRendered > 0 && !resetHistory;
+            bool hasHistory = historyEntry.framesRendered > 0 && !resetHistory && !photo;
             if (resetHistory)
                 historyEntry.framesRendered = 0;
 
@@ -594,6 +621,8 @@ namespace Basis.Rendering.RTAO
                 data.bias = new Vector4(settings.normalBias, settings.distanceBias, settings.noiseCellSize, 0f);
                 data.size = size;
                 data.rayCount = settings.raysPerPixel;
+                data.rows = BasisRTAOFeature.PhotoRows;
+                CountRays((double)traceSize.x * traceSize.y * viewCount * settings.raysPerPixel);
                 data.viewCount = viewCount;
                 data.frameIndex = frameIndex;
                 data.stereoCoherent = settings.stereoCoherentNoise ? 1 : 0;
@@ -655,8 +684,18 @@ namespace Basis.Rendering.RTAO
                     shader.SetTextureParam(cmd, BasisTraceCutouts.MasksId, cutouts.Masks);
                     shader.SetIntParam(cmd, BasisTraceCutouts.CountId, cutoutCount);
 
-                    GraphicsBuffer scratch = data.context.GetTraceScratch(data.width, data.height, data.viewCount);
-                    shader.Dispatch(cmd, scratch, (uint)data.width, (uint)data.height, (uint)data.viewCount);
+                    // A photo goes out in strips with a fence after each, so that no single submission runs long enough
+                    // for the driver to give up on it.
+                    int rows = data.rows > 0 ? Mathf.Min(data.rows, data.height) : data.height;
+                    bool fences = rows < data.height && SystemInfo.supportsGraphicsFence;
+                    GraphicsBuffer scratch = data.context.GetTraceScratch(data.width, rows, data.viewCount);
+                    for (int first = 0; first < data.height; first += rows)
+                    {
+                        shader.SetIntParam(cmd, BasisRTAOShaderIds.FirstRow, first);
+                        shader.Dispatch(cmd, scratch, (uint)data.width, (uint)Mathf.Min(rows, data.height - first), (uint)data.viewCount);
+                        if (fences)
+                            cmd.CreateGraphicsFence(GraphicsFenceType.CPUSynchronisation, SynchronisationStageFlags.AllGPUOperations);
+                    }
                 });
             }
         }

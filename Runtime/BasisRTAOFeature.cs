@@ -36,6 +36,11 @@ namespace Basis.Rendering.RTAO
         // The skinned bake budget spends itself on whoever is nearest the player, not nearest a mirror.
         public static Func<Vector3> ViewerPosition;
         public static bool RuntimeEnabled = true;
+        /// <summary>
+        /// The rays a photo casts for every pixel, how far down its trace is scaled, and the most rows one dispatch may
+        /// cover. Zero outside a photo that has them. Nothing an earlier frame gathered goes into a picture drawn with them.
+        /// </summary>
+        public static int PhotoRays, PhotoDivider, PhotoRows;
         public static bool HasQualityOverride;
         public static BasisRTAOQuality QualityOverride = BasisRTAOQuality.Medium;
         public static bool HasIntensityOverride;
